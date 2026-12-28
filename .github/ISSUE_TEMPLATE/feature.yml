@@ -1,0 +1,11 @@
+name: Feature request
+description: Suggest a change to Fetch.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like to do?
+      description: Include the platform, your current workflow and the proposed change.
+    validations:
+      required: true

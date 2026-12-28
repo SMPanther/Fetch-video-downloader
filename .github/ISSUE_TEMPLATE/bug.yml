@@ -1,0 +1,27 @@
+name: Bug report
+description: Report an issue with a download, update, or installation.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Please remove private links, account names, file paths, cookies and tokens. Report security issues privately through the Security tab.
+  - type: input
+    id: version
+    attributes:
+      label: Fetch version, yt-dlp version and platform
+      description: Include your OS version. Find the other versions under Settings.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Describe the site, selected quality and steps with public test content you own.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened and what did you expect?
+    validations:
+      required: true

@@ -1,526 +1,437 @@
-const MAX_CONCURRENT = 3;
-
-const state = {
-  folder: null,
-  queue: [], // { id, title, url, thumbnail, format, subtitles, status, percent, speed, eta, total, filepath }
-  nextId: 1,
+'use strict';
+const $ = (id) => document.getElementById(id);
+const paths = {
+  tray: 'M12 3v11m-4-4 4 4 4-4M4 13l-2 4v3h20v-3l-2-4M2 17h6l1 1h6l1-1h6',
+  history: 'M3 11a9 9 0 1 1 2 7M3 4v7h6m3-4v5l3 2',
+  gear: 'M10 2h4l.5 2.3 2.3 1.3 2.2-.7 2 3.5-1.7 1.7v3.8l1.7 1.7-2 3.5-2.2-.7-2.3 1.3L14 22h-4l-.5-2.3-2.3-1.3-2.2.7-2-3.5 1.7-1.7v-3.8L3 8.4l2-3.5 2.2.7 2.3-1.3ZM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0',
+  down: 'm6 9 6 6 6-6',
+  right: 'm9 6 6 6-6 6',
+  link: 'm9 15 6-6m-5-2 2-2a5 5 0 1 1 7 7l-2 2m-3 3-2 2a5 5 0 0 1-7-7l2-2',
+  paste: 'M9 5H5v16h14V5h-4M9 3h6v4H9zm0 9h6m-6 4h4',
+  video: 'M4 4h16q2 0 2 2v12q0 2-2 2H4q-2 0-2-2V6q0-2 2-2ZM10 9l5 3-5 3Z',
+  download: 'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
+  folder: 'M2 7V4h7l3 3h10v12H2Zm0 3h20',
+  search: 'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6',
+  refresh: 'M3 10a9 9 0 0 1 15-5l3 4m0-6v6h-6m6 5a9 9 0 0 1-15 5l-3-4m0 6v-6h6',
+  close: 'M6 6l12 12M6 18 18 6',
+  play: 'M7 4l13 8-13 8Z',
+  pause: 'M8 5v14m8-14v14',
+  trash: 'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7',
+  music: 'M10 17V5l10-2v12M10 17a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0Zm10-2a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0Z',
 };
+function icon(key) {
+  const i = document.createElement('i');
+  i.setAttribute('aria-hidden', 'true');
+  // Only paths from the fixed, local icon set enter the SVG template.
+  i.innerHTML = '<svg viewBox="0 0 24 24"><path d="' + paths[key] + '"/></svg>';
+  return i;
+}
+document.querySelectorAll('[data-icon]').forEach((i) => i.replaceWith(icon(i.dataset.icon)));
 
-const els = {
-  urlInput: document.getElementById('url-input'),
-  formatSelect: document.getElementById('format-select'),
-  addBtn: document.getElementById('add-btn'),
-  folderBtn: document.getElementById('folder-btn'),
-  folderPathText: document.getElementById('folder-path-text'),
-  intakeMessage: document.getElementById('intake-message'),
-  queueList: document.getElementById('queue-list'),
-  emptyState: document.getElementById('empty-state'),
-  statActive: document.getElementById('stat-active'),
-  statQueued: document.getElementById('stat-queued'),
-  statDone: document.getElementById('stat-done'),
-  ffmpegBanner: document.getElementById('ffmpeg-banner'),
-  ffmpegBannerText: document.getElementById('ffmpeg-banner-text'),
-  ytdlpBanner: document.getElementById('ytdlp-banner'),
-  ytdlpBannerText: document.getElementById('ytdlp-banner-text'),
-  updateBanner: document.getElementById('update-banner'),
-  updateBannerText: document.getElementById('update-banner-text'),
-  updateRestartBtn: document.getElementById('update-restart-btn'),
-  subtitlesCheckbox: document.getElementById('subtitles-checkbox'),
-  cookiesSelect: document.getElementById('cookies-select'),
-  tabManifest: document.getElementById('tab-manifest'),
-  tabHistory: document.getElementById('tab-history'),
-  historyList: document.getElementById('history-list'),
-  historyEmptyState: document.getElementById('history-empty-state'),
-  clearHistoryBtn: document.getElementById('clear-history-btn'),
+const pending = new Map();
+let sequence = 0;
+const mobile = !!window.FetchAndroid;
+window.receiveFetch = (message) => {
+  if (message.key) {
+    pending.get(message.key)?.(message);
+    pending.delete(message.key);
+  } else eventFromHost(message.type, message.result);
 };
-
-function escapeHtml(str) {
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+async function call(op, payload = {}) {
+  const response = mobile
+    ? await new Promise((resolve) => {
+        const key = ++sequence;
+        pending.set(key, resolve);
+        window.FetchAndroid.post(JSON.stringify({ key, op, payload }));
+      })
+    : await window.fetchHost.request(op, payload);
+  if (response.error) throw Error(response.error);
+  return response.result;
 }
-
-function thumbHtml(thumbnail) {
-  return thumbnail
-    ? `<div class="ticket-thumb"><img src="${escapeHtml(thumbnail)}" loading="lazy" referrerpolicy="no-referrer" /></div>`
-    : `<div class="ticket-thumb"><span class="ticket-thumb-placeholder">▢</span></div>`;
+let state,
+  page = 'queue',
+  resolving = false,
+  timer,
+  autoStarted = false;
+const jobs = [];
+function toast(message) {
+  $('toast').textContent = message;
+  $('toast').hidden = false;
+  clearTimeout(timer);
+  timer = setTimeout(() => ($('toast').hidden = true), 4500);
 }
-
-// Swap a broken thumbnail image for the placeholder glyph via a real event
-// listener (not an inline onerror= attribute, which this app's CSP blocks).
-function wireThumbFallback(container) {
-  container.querySelectorAll('.ticket-thumb img').forEach((img) => {
-    img.addEventListener('error', () => {
-      img.parentElement.innerHTML = '<span class="ticket-thumb-placeholder">▢</span>';
-    });
-  });
-}
-
-function shortFolder(p) {
-  if (!p) return 'Loading…';
-  const parts = p.split(/[\\/]/).filter(Boolean);
-  return parts.length > 2 ? '…/' + parts.slice(-2).join('/') : p;
-}
-
-// ---- ffmpeg / yt-dlp / app-update banners ----------------------------------
-
-function setFfmpegBanner(status) {
-  const { ffmpegBanner, ffmpegBannerText } = els;
-
-  if (status.state === 'ready') {
-    ffmpegBanner.style.display = 'none';
-    els.addBtn.disabled = false;
-    return;
-  }
-
-  ffmpegBanner.style.display = 'flex';
-  ffmpegBanner.classList.toggle('is-error', status.state === 'error');
-
-  if (status.state === 'checking') {
-    ffmpegBannerText.textContent = 'Checking for ffmpeg…';
-    els.addBtn.disabled = true;
-  } else if (status.state === 'downloading') {
-    ffmpegBannerText.textContent = `Setting up ffmpeg (one-time, ~100MB)… ${status.percent ?? 0}%`;
-    els.addBtn.disabled = true;
-  } else if (status.state === 'extracting') {
-    ffmpegBannerText.textContent = 'Setting up ffmpeg — almost done…';
-    els.addBtn.disabled = true;
-  } else if (status.state === 'error') {
-    ffmpegBannerText.textContent = `Couldn't set up ffmpeg automatically (${status.message || 'unknown error'}). You can still queue downloads, but merging/audio-only formats may fail until ffmpeg is installed manually.`;
-    els.addBtn.disabled = false;
-  }
-}
-
-function setYtdlpBanner(status) {
-  const { ytdlpBanner, ytdlpBannerText } = els;
-
-  if (status.state === 'checking') {
-    ytdlpBanner.style.display = 'flex';
-    ytdlpBannerText.textContent = 'Checking for a yt-dlp update…';
-  } else if (status.state === 'updated') {
-    ytdlpBanner.style.display = 'flex';
-    ytdlpBannerText.textContent = status.version ? `yt-dlp updated to ${status.version}.` : 'yt-dlp updated.';
-    setTimeout(() => (ytdlpBanner.style.display = 'none'), 4000);
-  } else if (status.state === 'up-to-date' || status.state === 'checked') {
-    ytdlpBanner.style.display = 'none';
-  } else if (status.state === 'error') {
-    ytdlpBanner.style.display = 'none'; // non-fatal — just keep using the bundled copy silently
-  }
-}
-
-window.api.onFfmpegStatus(setFfmpegBanner);
-window.api.onYtdlpStatus(setYtdlpBanner);
-
-window.api.onUpdateStatus((status) => {
-  const { updateBanner, updateBannerText, updateRestartBtn } = els;
-  if (status.state === 'checking' || status.state === 'up-to-date') {
-    updateBanner.style.display = 'none';
-    return;
-  }
-  updateBanner.style.display = 'flex';
-  if (status.state === 'downloading') {
-    updateBannerText.textContent = `Downloading update${status.version ? ' v' + status.version : ''}… ${status.percent ?? 0}%`;
-    updateRestartBtn.style.display = 'none';
-  } else if (status.state === 'ready') {
-    updateBannerText.textContent = `Update v${status.version} ready to install.`;
-    updateRestartBtn.style.display = 'inline-block';
-  } else if (status.state === 'error') {
-    updateBannerText.textContent = 'Update check failed — you can keep using the app as normal.';
-    updateRestartBtn.style.display = 'none';
-  }
-});
-
-els.updateRestartBtn.addEventListener('click', () => window.api.installUpdate());
-
-// ---- Startup ----------------------------------------------------------------
-
-async function init() {
-  state.folder = await window.api.defaultDownloadFolder();
-  els.folderPathText.textContent = shortFolder(state.folder);
-  els.folderPathText.title = state.folder;
-
-  const settings = await window.api.getSettings();
-  if (settings.cookiesBrowser) els.cookiesSelect.value = settings.cookiesBrowser;
-  if (settings.subtitlesDefault) els.subtitlesCheckbox.checked = true;
-
-  els.addBtn.disabled = true;
-  const result = await window.api.ensureFfmpeg();
-  if (result.ok) {
-    setFfmpegBanner({ state: 'ready' });
-  }
-}
-init();
-
-els.cookiesSelect.addEventListener('change', () => {
-  window.api.setSettings({ cookiesBrowser: els.cookiesSelect.value });
-});
-
-els.subtitlesCheckbox.addEventListener('change', () => {
-  window.api.setSettings({ subtitlesDefault: els.subtitlesCheckbox.checked });
-});
-
-els.folderBtn.addEventListener('click', async () => {
-  const chosen = await window.api.chooseFolder();
-  if (chosen) {
-    state.folder = chosen;
-    els.folderPathText.textContent = shortFolder(chosen);
-    els.folderPathText.title = chosen;
-  }
-});
-
-els.urlInput.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') handleAdd();
-});
-els.addBtn.addEventListener('click', handleAdd);
-
-async function handleAdd() {
-  const url = els.urlInput.value.trim();
-  if (!url) return;
-
-  els.intakeMessage.textContent = '';
-  els.addBtn.disabled = true;
-  els.addBtn.textContent = 'Reading…';
-
-  try {
-    const result = await window.api.resolveUrl(url);
-    const format = els.formatSelect.value;
-    const subtitles = els.subtitlesCheckbox.checked;
-
-    result.items.forEach((item) => {
-      state.queue.push({
-        id: state.nextId++,
-        title: item.title,
-        url: item.url,
-        thumbnail: item.thumbnail || null,
-        format,
-        subtitles,
-        status: 'queued',
-        percent: 0,
-        speed: '',
-        eta: '',
-        total: '',
-        filepath: null,
-      });
-    });
-
-    els.urlInput.value = '';
-    renderQueue();
-    processQueue();
-  } catch (err) {
-    els.intakeMessage.textContent = err.message || 'Could not read that URL.';
-  } finally {
-    els.addBtn.disabled = false;
-    els.addBtn.textContent = 'Add to queue';
-  }
-}
-
-function activeCount() {
-  return state.queue.filter((i) => i.status === 'downloading' || i.status === 'processing').length;
-}
-
-function processQueue() {
-  const slotsFree = MAX_CONCURRENT - activeCount();
-  if (slotsFree <= 0) return;
-  const nextItems = state.queue.filter((i) => i.status === 'queued').slice(0, slotsFree);
-  nextItems.forEach((item) => startItem(item));
-}
-
-async function startItem(item) {
-  item.status = 'downloading';
-  item.percent = typeof item.percent === 'number' && item.percent > 0 ? item.percent : null;
-  renderQueue();
-
-  await window.api.startDownload({
-    id: item.id,
-    url: item.url,
-    folder: state.folder,
-    format: item.format,
-    title: item.title,
-    thumbnail: item.thumbnail,
-    subtitles: item.subtitles,
-  });
-}
-
-function resumeItem(id) {
-  const item = state.queue.find((i) => i.id === id);
-  if (!item) return;
-  if (activeCount() >= MAX_CONCURRENT) {
-    item.status = 'queued';
-    renderQueue();
-    return;
-  }
-  // 'error' items retry the same way a paused one resumes — same startDownload
-  // call, same temp dir, yt-dlp just starts fresh if there was nothing to resume.
-  startItem(item);
-}
-
-function pauseItem(id) {
-  const item = state.queue.find((i) => i.id === id);
-  if (!item) return;
-  window.api.pauseDownload(id);
-}
-
-function discardItem(id) {
-  const item = state.queue.find((i) => i.id === id);
-  window.api.cancelDownload(id, item ? [] : undefined);
-  removeFromQueue(id);
-}
-
-function removeFromQueue(id) {
-  state.queue = state.queue.filter((i) => i.id !== id);
-  renderQueue();
-}
-
-async function deleteItem(id) {
-  const item = state.queue.find((i) => i.id === id);
-  if (item && item.filepath) {
+function listen(el, task, type = 'click') {
+  el.addEventListener(type, async (e) => {
     try {
-      await window.api.deleteFile(item.filepath);
-    } catch (_e) {
-      // File may already be gone; still remove it from the list.
+      await task(e);
+    } catch (error) {
+      toast(error.message);
     }
+  });
+}
+function navigate(name) {
+  page = name;
+  for (const section of document.querySelectorAll('main section')) section.hidden = section.id !== name;
+  for (const btn of document.querySelectorAll('nav button')) {
+    const active = btn.dataset.page === name;
+    btn.classList.toggle('active', active);
+    if (active) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
   }
-  removeFromQueue(id);
+  if (name === 'history' && state) renderHistory();
+  window.scrollTo(0, 0);
 }
-
-function actionsFor(item) {
-  switch (item.status) {
-    case 'queued':
-      return [{ label: 'Remove', kind: 'remove', handler: () => removeFromQueue(item.id) }];
-    case 'downloading':
-    case 'processing':
-      return [{ label: 'Pause', kind: 'pause', handler: () => pauseItem(item.id) }];
-    case 'paused':
-      return [
-        { label: 'Resume', kind: 'resume', handler: () => resumeItem(item.id) },
-        { label: 'Discard', kind: 'discard', handler: () => discardItem(item.id) },
-      ];
-    case 'done':
-      return [{ label: 'Delete', kind: 'delete', handler: () => deleteItem(item.id) }];
-    case 'error':
-      return [
-        { label: 'Retry', kind: 'resume', handler: () => resumeItem(item.id) },
-        { label: 'Remove', kind: 'remove', handler: () => removeFromQueue(item.id) },
-      ];
-    default: // cancelled
-      return [{ label: 'Remove', kind: 'remove', handler: () => removeFromQueue(item.id) }];
+document.querySelectorAll('[data-page]').forEach((b) => listen(b, () => navigate(b.dataset.page)));
+window.goBack = () => {
+  if ($('modal').open) {
+    $('modal').close('no');
+    return true;
   }
-}
-
-function statusLabel(status) {
-  switch (status) {
-    case 'queued':
-      return 'Queued';
-    case 'downloading':
-      return 'Downloading';
-    case 'processing':
-      return 'Processing';
-    case 'paused':
-      return 'Paused';
-    case 'done':
-      return 'Done';
-    case 'error':
-      return 'Error';
-    case 'cancelled':
-      return 'Cancelled';
-    default:
-      return status;
-  }
-}
-
-window.api.onProgress((data) => {
-  const item = state.queue.find((i) => i.id === data.id);
-  if (!item) return;
-
-  if ('percent' in data) item.percent = data.percent;
-  if (data.total) item.total = data.total;
-  if (data.speed) item.speed = data.speed;
-  if (data.eta) item.eta = data.eta;
-  if (data.message) item.message = data.message;
-  if (data.filepath) item.filepath = data.filepath;
-  if (data.status) item.status = data.status;
-
-  renderQueue();
-
-  if (['done', 'error', 'cancelled', 'paused'].includes(data.status)) {
-    processQueue();
-  }
-});
-
-function renderQueue() {
-  els.emptyState.style.display = state.queue.length ? 'none' : 'flex';
-
-  els.statActive.textContent = state.queue.filter(
-    (i) => i.status === 'downloading' || i.status === 'processing'
-  ).length;
-  els.statQueued.textContent = state.queue.filter((i) => i.status === 'queued').length;
-  els.statDone.textContent = state.queue.filter((i) => i.status === 'done').length;
-
-  [...els.queueList.querySelectorAll('.ticket')].forEach((el) => el.remove());
-
-  state.queue
-    .slice()
-    .reverse()
-    .forEach((item) => {
-      const ticket = document.createElement('div');
-      ticket.className = `ticket is-${item.status}`;
-
-      const readoutParts = [];
-      if (item.status === 'downloading') {
-        if (typeof item.percent === 'number') readoutParts.push(`${item.percent.toFixed(1)}%`);
-        if (item.total) readoutParts.push(item.total);
-        if (item.speed) readoutParts.push(item.speed);
-        if (item.eta) readoutParts.push(`ETA ${item.eta}`);
-        if (readoutParts.length === 0) readoutParts.push('Starting…');
-      } else if (item.status === 'error') {
-        readoutParts.push(item.message || 'Something went wrong');
-      } else if (item.status === 'processing') {
-        readoutParts.push('Merging / converting…');
-      } else if (item.status === 'paused') {
-        readoutParts.push('Paused — partial file kept on disk');
-      } else if (item.status === 'done') {
-        readoutParts.push('Saved to ' + shortFolder(state.folder));
-      } else if (item.status === 'cancelled') {
-        readoutParts.push('Cancelled');
-      } else {
-        readoutParts.push('Waiting in queue…');
-      }
-
-      const hasPercent = typeof item.percent === 'number';
-      const isIndeterminate = item.status === 'downloading' && !hasPercent;
-      const barWidth = item.status === 'done' ? 100 : hasPercent ? item.percent : 0;
-
-      const actions = actionsFor(item);
-      const actionsHtml = actions
-        .map((a) => `<button class="ticket-action ticket-action-${a.kind}">${a.label}</button>`)
-        .join('');
-
-      ticket.innerHTML = `
-        <div class="ticket-stub">${String(item.id).padStart(2, '0')}</div>
-        ${thumbHtml(item.thumbnail)}
-        <div class="ticket-body">
-          <div class="ticket-top">
-            <div class="ticket-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</div>
-            <div class="ticket-tags">
-              <span class="tag">${item.format}</span>
-              <span class="tag status-${item.status}">${statusLabel(item.status)}</span>
-            </div>
-          </div>
-          <div class="ticket-progress-track">
-            <div class="ticket-progress-fill${isIndeterminate ? ' is-indeterminate' : ''}" style="width:${barWidth}%"></div>
-          </div>
-          <div class="ticket-bottom">
-            <div class="ticket-readout">${escapeHtml(readoutParts.join('  ·  '))}</div>
-            <div class="ticket-actions">${actionsHtml}</div>
-          </div>
-        </div>
-      `;
-
-      ticket.querySelectorAll('.ticket-action').forEach((btn, i) => {
-        btn.addEventListener('click', actions[i].handler);
-      });
-      wireThumbFallback(ticket);
-
-      els.queueList.appendChild(ticket);
-    });
-}
-
-// ---- History tab --------------------------------------------------------
-
-function switchTab(tab) {
-  els.tabManifest.classList.toggle('is-active', tab === 'manifest');
-  els.tabHistory.classList.toggle('is-active', tab === 'history');
-  els.queueList.style.display = tab === 'manifest' ? 'flex' : 'none';
-  els.historyList.style.display = tab === 'history' ? 'flex' : 'none';
-  els.clearHistoryBtn.style.display = tab === 'history' ? 'inline-block' : 'none';
-  if (tab === 'history') loadHistory();
-}
-
-els.tabManifest.addEventListener('click', () => switchTab('manifest'));
-els.tabHistory.addEventListener('click', () => switchTab('history'));
-
-function formatTimestamp(ts) {
-  if (!ts) return '';
-  const d = new Date(ts);
-  return (
-    d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) +
-    ' · ' +
-    d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+  if (page === 'queue') return false;
+  navigate('queue');
+  return true;
+};
+function confirmAction(question, detail, verb) {
+  const modal = $('modal');
+  $('question').textContent = question;
+  $('detail').textContent = detail;
+  $('confirm').textContent = verb;
+  modal.returnValue = 'no';
+  modal.showModal();
+  return new Promise((resolve) =>
+    modal.addEventListener('close', () => resolve(modal.returnValue === 'yes'), { once: true }),
   );
 }
-
-async function loadHistory() {
-  const history = await window.api.getHistory();
-  renderHistory(history);
-}
-
-async function openHistoryFolder(entry) {
-  if (!entry.filepath) return;
-  const folder = entry.filepath.split(/[\\/]/).slice(0, -1).join('/');
-  window.api.openFolder(folder);
-}
-
-async function deleteHistoryFile(entry) {
-  if (entry.filepath) {
-    try {
-      await window.api.deleteFile(entry.filepath);
-    } catch (_e) {
-      // File may already be gone; still drop the history entry itself.
+function eventFromHost(type, value) {
+  if (!state) return;
+  if (type === 'progress') {
+    const job = jobs.find((j) => j.id === value.id);
+    if (job && job.status === 'active') {
+      job.progress = value;
+      updateProgress(job);
+    }
+    return;
+  }
+  if (['app', 'engine', 'tools'].includes(type)) {
+    state[type] = value;
+    renderStatus();
+    if (type === 'engine' && !value.busy) {
+      autoCheck();
+      pump();
     }
   }
-  await window.api.removeHistoryEntry(entry.id);
-  loadHistory();
 }
-
-async function removeHistoryEntryOnly(entry) {
-  await window.api.removeHistoryEntry(entry.id);
-  loadHistory();
+if (!mobile) window.fetchHost.subscribe(eventFromHost);
+function renderStatus() {
+  const { app, engine, tools } = state;
+  $('ver').textContent = engine.version ? 'yt-dlp ' + engine.version : 'Starting engine…';
+  document.querySelector('.led').classList.toggle('ready', !!engine.version && !engine.busy);
+  $('dot').hidden = !app.action && !engine.available;
+  $('engineVersion').textContent = engine.version;
+  $('engineStatus').textContent = engine.status;
+  $('checkEngine').disabled = !!engine.busy;
+  $('updateEngine').hidden = !engine.available || !!engine.busy;
+  $('appVersion').textContent = 'v' + app.version;
+  $('appStatus').textContent = app.status;
+  $('appLabel').textContent = state.windows
+    ? 'Auto-download Fetch updates on startup'
+    : 'Check for releases on startup';
+  $('checkApp').disabled = !!app.busy || app.action === 'Restart & install';
+  $('installApp').hidden = !app.action || !!app.busy;
+  $('installApp').textContent = app.action || '';
+  $('toolsStatus').textContent = tools.status;
+  $('setup').hidden = !state.windows || !!tools.ready || !!tools.busy;
+  $('add').disabled = resolving || !!engine.busy || !engine.version;
+  $('add').lastElementChild.textContent = resolving ? 'Reading…' : 'Add to queue';
+  const message = tools.busy
+    ? tools.status
+    : !engine.version || /failed/i.test(engine.status)
+      ? engine.status
+      : app.action
+        ? 'Fetch update available · Open Settings'
+        : '';
+  $('banner').hidden = !message;
+  $('banner').textContent = message;
 }
-
-els.clearHistoryBtn.addEventListener('click', async () => {
-  if (!confirm('Clear your whole download history? This only removes the list — it does not delete the files themselves.')) return;
-  await window.api.clearHistory();
-  loadHistory();
+async function autoCheck() {
+  if (autoStarted || state.engine.busy) return;
+  autoStarted = true;
+  if (state.settings.autoEngine)
+    await call('checkEngine', { install: true }).catch((e) => toast(e.message));
+  if (state.settings.autoApp) await call('checkApp', { auto: true }).catch((e) => toast(e.message));
+}
+function element(name, cls, text) {
+  const e = document.createElement(name);
+  if (cls) e.className = cls;
+  if (text) e.textContent = text;
+  return e;
+}
+function control(label, key, task) {
+  const b = element('button');
+  b.type = 'button';
+  b.title = label;
+  b.setAttribute('aria-label', label);
+  b.append(icon(key));
+  listen(b, task);
+  return b;
+}
+function details(job) {
+  const row = element('article', 'item'),
+    media = element('div', 'media'),
+    copy = element('div', 'copy'),
+    actions = element('div', 'icons');
+  media.append(icon(job.format === 'audio' ? 'music' : 'video'));
+  const title = element('h3', '', job.title),
+    sub = element('p');
+  title.title = job.title;
+  copy.append(title, sub);
+  row.append(media, copy, actions);
+  return { row, actions, sub, copy };
+}
+const quality = (f) => (f === 'best' ? 'Best' : f === 'audio' ? 'MP3' : f);
+function renderHistory() {
+  const query = $('search').value.toLowerCase();
+  const list = state.history.filter((x) => String(x.title).toLowerCase().includes(query));
+  $('noRecords').hidden = !!list.length;
+  $('clearHistory').hidden = !state.history.length;
+  $('records').replaceChildren(
+    ...list.map((item) => {
+      const { row, actions, sub } = details(item);
+      sub.textContent = [quality(item.format), new Date(item.timestamp).toLocaleDateString()].join(' · ');
+      const id = item.id;
+      actions.append(
+        control(mobile ? 'Open file' : 'Show in folder', mobile ? 'play' : 'folder', () =>
+          call('open', { id }),
+        ),
+        control('Delete file', 'trash', async () => {
+          if (
+            mobile &&
+            !(await confirmAction(
+              'Delete this file?',
+              item.name + ' will be permanently deleted.',
+              'Delete',
+            ))
+          )
+            return;
+          state.history = await call('delete', { id });
+          renderHistory();
+        }),
+        control('Remove from history', 'close', async () => {
+          state.history = await call('remove', { id });
+          renderHistory();
+        }),
+      );
+      return row;
+    }),
+  );
+}
+listen($('search'), renderHistory, 'input');
+listen($('clearHistory'), async () => {
+  if (
+    await confirmAction(
+      'Clear download history?',
+      'Your downloaded files will stay on the device.',
+      'Clear',
+    )
+  ) {
+    state.history = await call('clear');
+    renderHistory();
+  }
 });
-
-function renderHistory(history) {
-  els.historyEmptyState.style.display = history.length ? 'none' : 'flex';
-
-  [...els.historyList.querySelectorAll('.ticket')].forEach((el) => el.remove());
-
-  history.forEach((entry) => {
-    const ticket = document.createElement('div');
-    ticket.className = 'ticket is-done';
-
-    ticket.innerHTML = `
-      ${thumbHtml(entry.thumbnail)}
-      <div class="ticket-body">
-        <div class="ticket-top">
-          <div class="ticket-title" title="${escapeHtml(entry.title)}">${escapeHtml(entry.title)}</div>
-          <div class="ticket-tags">
-            <span class="tag">${escapeHtml(entry.format || '')}</span>
-          </div>
-        </div>
-        <div class="ticket-bottom">
-          <div class="ticket-readout">${escapeHtml(formatTimestamp(entry.timestamp))}</div>
-          <div class="ticket-actions">
-            <button class="ticket-action ticket-action-open">Open folder</button>
-            <button class="ticket-action ticket-action-delete">Delete</button>
-            <button class="ticket-action ticket-action-remove">Remove</button>
-          </div>
-        </div>
-      </div>
-    `;
-
-    ticket.querySelector('.ticket-action-open').addEventListener('click', () => openHistoryFolder(entry));
-    ticket.querySelector('.ticket-action-delete').addEventListener('click', () => deleteHistoryFile(entry));
-    ticket.querySelector('.ticket-action-remove').addEventListener('click', () => removeHistoryEntryOnly(entry));
-    wireThumbFallback(ticket);
-
-    els.historyList.appendChild(ticket);
-  });
+function updateProgress(job) {
+  if (!job.ui) return;
+  const p = job.progress || {};
+  const pct = Math.min(100, Math.max(0, p.percent || 0));
+  const { bar, sub } = job.ui;
+  if (pct) bar.value = pct;
+  else bar.removeAttribute('value');
+  sub.textContent = [
+    quality(job.format),
+    pct ? pct.toFixed(1) + '%' : 'Preparing…',
+    p.total,
+    p.speed,
+    p.eta ? 'ETA ' + p.eta : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
 }
-
-renderQueue();
+function renderQueue() {
+  $('count').textContent = jobs.length;
+  $('empty').hidden = !!jobs.length;
+  $('clearDone').hidden = !jobs.some((j) => j.status === 'done');
+  const pending = jobs.filter((j) => j.status !== 'done').length;
+  $('badge').hidden = !pending;
+  $('badge').textContent = pending;
+  $('jobs').replaceChildren(
+    ...jobs.map((job) => {
+      const { row, actions, sub, copy } = details(job);
+      const { id, status } = job;
+      sub.textContent =
+        quality(job.format) +
+        ' · ' +
+        { queued: 'Queued', paused: 'Paused', stopping: 'Stopping…', done: 'Completed', error: job.error }[
+          status
+        ];
+      if (status === 'error') sub.className = 'bad';
+      if (status === 'done') {
+        sub.className = 'good';
+        actions.append(
+          control(mobile ? 'Open file' : 'Show in folder', mobile ? 'play' : 'folder', () =>
+            call('open', { id }),
+          ),
+        );
+      }
+      if (status === 'active') {
+        const bar = element('progress');
+        bar.max = 100;
+        bar.setAttribute('aria-label', 'Download progress');
+        copy.append(bar);
+        job.ui = { bar, sub };
+        updateProgress(job);
+        actions.append(control('Pause', 'pause', () => stop(job, false)));
+      }
+      if (status === 'paused' || status === 'error') {
+        actions.append(
+          control(
+            status === 'paused' ? 'Resume' : 'Retry',
+            status === 'paused' ? 'play' : 'refresh',
+            () => {
+              job.status = 'queued';
+              pump();
+            },
+          ),
+        );
+      }
+      if (status !== 'stopping')
+        actions.append(control(status === 'active' ? 'Cancel' : 'Remove', 'close', () => stop(job, true)));
+      return row;
+    }),
+  );
+}
+function remove(job) {
+  const index = jobs.indexOf(job);
+  if (index >= 0) jobs.splice(index, 1);
+}
+async function stop(job, discard) {
+  if (job.status === 'active') {
+    job.status = 'stopping';
+    job.discard = discard;
+    renderQueue();
+    await call('stop', { id: job.id });
+  } else {
+    remove(job);
+    renderQueue();
+    if (job.status !== 'done') await call('discard', { id: job.id });
+  }
+}
+listen($('clearDone'), () => {
+  for (const job of jobs.slice()) if (job.status === 'done') remove(job);
+  renderQueue();
+});
+async function transfer(job) {
+  const { id, title, url, format, subtitles } = job;
+  job.status = 'active';
+  try {
+    const result = await call('download', { id, title, url, format, subtitles });
+    if (result?.saved) {
+      job.status = 'done';
+      if (result.warning) toast(result.warning);
+      state.history = await call('history');
+      if (page === 'history') renderHistory();
+    } else if (job.discard) {
+      remove(job);
+      await call('discard', { id });
+    } else job.status = 'paused';
+  } catch (error) {
+    if (job.status === 'done') toast(error.message);
+    else {
+      job.status = 'error';
+      job.error = error.message;
+    }
+  } finally {
+    pump();
+  }
+}
+function pump() {
+  if (!state.engine.busy) {
+    const slots = (mobile ? 1 : 3) - jobs.filter((j) => ['active', 'stopping'].includes(j.status)).length;
+    for (const job of jobs.filter((j) => j.status === 'queued').slice(0, Math.max(0, slots))) transfer(job);
+  }
+  renderQueue();
+}
+listen(
+  $('form'),
+  async (e) => {
+    e.preventDefault();
+    if (resolving || $('add').disabled) return;
+    const url = $('link').value.trim(),
+      format = $('format').value,
+      subtitles = $('subtitles').checked;
+    resolving = true;
+    $('error').hidden = true;
+    renderStatus();
+    try {
+      const items = await call('resolve', { url });
+      if (
+        items.length > 1 &&
+        !(await confirmAction(
+          'Add ' + items.length + ' videos?',
+          'Each playlist item will download separately.',
+          'Add all',
+        ))
+      )
+        return;
+      for (const entry of items)
+        jobs.push({ ...entry, format, subtitles, id: crypto.randomUUID(), status: 'queued' });
+      if ($('link').value.trim() === url) $('link').value = '';
+      pump();
+    } catch (error) {
+      $('error').textContent = error.message;
+      $('error').hidden = false;
+    } finally {
+      resolving = false;
+      renderStatus();
+    }
+  },
+  'submit',
+);
+listen($('paste'), async () => {
+  $('link').value = (await call('paste')).trim();
+  $('link').focus();
+});
+listen($('select'), async () => {
+  $('folder').textContent = await call('select');
+});
+listen($('checkEngine'), () => call('checkEngine'));
+listen($('updateEngine'), () => call('checkEngine', { install: true }));
+listen($('checkApp'), () => call('checkApp'));
+listen($('installApp'), () => call('installApp'));
+listen($('setup'), () => call('setup'));
+async function init() {
+  state = await call('init');
+  $('select').hidden = $('browser').hidden = mobile;
+  $('folder').textContent = state.folder;
+  $('subtitles').checked = state.settings.subtitlesDefault;
+  for (const [key, val] of Object.entries(state.settings)) {
+    const el = $(key),
+      field = typeof val === 'boolean' ? 'checked' : 'value';
+    el[field] = val;
+    listen(
+      el,
+      async () => {
+        state.settings = await call('settings', { [key]: el[field] });
+        if (key === 'subtitlesDefault') $('subtitles').checked = el.checked;
+      },
+      'change',
+    );
+  }
+  renderStatus();
+  renderQueue();
+  renderHistory();
+  document.body.dataset.ready = 'true';
+  autoCheck();
+}
+init().catch((error) => {
+  $('error').textContent = error.message;
+  $('error').hidden = false;
+});

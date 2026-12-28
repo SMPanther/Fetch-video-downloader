@@ -1,0 +1,41 @@
+plugins { id 'com.android.application' }
+
+def appVersion = new groovy.json.JsonSlurper().parse(file('../../package.json')).version
+android {
+    namespace 'com.umer.fetch'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.umer.fetch'
+        minSdk 29
+        targetSdk 35
+        versionCode 10200
+        versionName appVersion
+        ndk { abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64' }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    buildFeatures { buildConfig true }
+    packaging {
+        jniLibs.useLegacyPackaging = true
+        resources.excludes += ['META-INF/DEPENDENCIES', 'META-INF/LICENSE*', 'META-INF/NOTICE*']
+    }
+    sourceSets.main.assets.srcDir '../../renderer'
+}
+dependencies {
+    implementation 'io.github.junkfood02.youtubedl-android:library:0.18.1'
+    implementation 'io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1'
+    implementation 'commons-io:commons-io:2.20.0'
+    implementation 'com.fasterxml.jackson.core:jackson-databind:2.20.1'
+    testImplementation 'junit:junit:4.13.2'
+}
+
+// Package the same verified stable script as the Linux distribution.
+def bundledEngine = tasks.register('bundleEngine', Copy) {
+    from '../../bin/linux/yt-dlp'
+    into layout.buildDirectory.dir('generated/engine/res/raw')
+    rename { 'ytdlp' }
+}
+android.sourceSets.main.res.srcDir layout.buildDirectory.dir('generated/engine/res')
+tasks.named('preBuild').configure { dependsOn bundledEngine }

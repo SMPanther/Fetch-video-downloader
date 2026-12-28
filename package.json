@@ -1,21 +1,22 @@
 {
   "name": "video-download-manager",
-  "version": "1.1.0",
-  "description": "A desktop download manager for videos and playlists, powered by yt-dlp",
+  "version": "1.2.0",
+  "description": "Fetch video download manager for Windows, Linux and Android",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder --win",
-    "dist:linux": "electron-builder --linux"
+    "test": "node --test tests/*.test.js",
+    "dist": "electron-builder --win nsis --x64 --publish never",
+    "dist:linux": "electron-builder --linux --publish never"
   },
   "author": "Umer",
   "license": "MIT",
   "dependencies": {
-    "electron-updater": "^6.3.9"
+    "electron-updater": "6.8.11"
   },
   "devDependencies": {
-    "electron": "^31.0.0",
-    "electron-builder": "^24.13.3"
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
   },
   "build": {
     "appId": "com.umer.fetch",
@@ -24,7 +25,8 @@
       "main.js",
       "preload.js",
       "renderer/**/*",
-      "package.json"
+      "package.json",
+      "lib/**/*"
     ],
     "directories": {
       "output": "dist"
@@ -42,13 +44,13 @@
           "from": "bin/win",
           "to": "bin/win"
         }
-      ]
+      ],
+      "artifactName": "Fetch.Setup.${version}.${ext}"
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true,
-      "include": "build/installer.nsh"
+      "createDesktopShortcut": true
     },
     "linux": {
       "target": [
@@ -65,5 +67,19 @@
         }
       ]
     }
+  },
+  "repository": "github:SMPanther/Fetch-video-downloader",
+  "overrides": {
+    "minimatch@>=7": "11.0.28",
+    "tar@7": "8.2.3",
+    "app-builder-lib": {
+      "semver": "7.8.6"
+    },
+    "electron-updater": {
+      "semver": "7.8.6"
+    }
+  },
+  "engines": {
+    "node": ">=24.0.0"
   }
 }

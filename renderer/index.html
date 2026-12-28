@@ -1,113 +1,208 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' https: data:;" />
-  <title>Fetch — Video Download Manager</title>
-  <link rel="stylesheet" href="style.css" />
-</head>
-<body>
-  <div class="app">
-    <header class="topbar">
-      <div class="brand">
-        <span class="brand-mark">▣</span>
-        <span class="brand-name">Fetch</span>
-      </div>
-      <div class="topbar-stats">
-        <div class="stat">
-          <span class="stat-value" id="stat-active">0</span>
-          <span class="stat-label">active</span>
-        </div>
-        <div class="stat">
-          <span class="stat-value" id="stat-queued">0</span>
-          <span class="stat-label">queued</span>
-        </div>
-        <div class="stat">
-          <span class="stat-value" id="stat-done">0</span>
-          <span class="stat-label">done</span>
-        </div>
-      </div>
-    </header>
-
-    <section class="intake">
-      <div id="ffmpeg-banner" class="ffmpeg-banner" style="display:none;">
-        <span id="ffmpeg-banner-text">Setting up ffmpeg…</span>
-      </div>
-      <div id="ytdlp-banner" class="ffmpeg-banner" style="display:none;">
-        <span id="ytdlp-banner-text"></span>
-      </div>
-      <div id="update-banner" class="ffmpeg-banner" style="display:none;">
-        <span id="update-banner-text"></span>
-        <button id="update-restart-btn" class="ticket-action ticket-action-open" style="display:none;">Restart &amp; Update</button>
-      </div>
-
-      <div class="intake-row">
-        <input
-          id="url-input"
-          type="text"
-          placeholder="Paste a video or playlist URL…"
-          autocomplete="off"
-          spellcheck="false"
-        />
-        <select id="format-select">
-          <option value="best">Best quality</option>
-          <option value="1080p">Up to 1080p</option>
-          <option value="720p">Up to 720p</option>
-          <option value="480p">Up to 480p</option>
-          <option value="audio">Audio only (MP3)</option>
-        </select>
-        <button id="add-btn" class="btn-primary">Add to queue</button>
-      </div>
-      <div class="intake-row secondary">
-        <span class="folder-label">Save to</span>
-        <button id="folder-btn" class="folder-path" title="Change download folder">
-          <span id="folder-path-text">Loading…</span>
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Fetch</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="renderer.js" defer></script>
+  </head>
+  <body>
+    <aside>
+      <div class="brand"><img src="logo.png" alt="" width="43" height="43" />Fetch</div>
+      <nav aria-label="Main">
+        <button data-page="queue" class="active">
+          <i data-icon="tray"></i>Downloads<span id="badge" hidden></span>
         </button>
-
-        <label class="checkbox-label" title="Download subtitles/captions alongside the video, if available">
-          <input type="checkbox" id="subtitles-checkbox" />
-          <span>Subtitles</span>
-        </label>
-
-        <label class="cookies-label" title="Use your browser's login cookies — needed for private/unlisted videos you have access to">
-          <span>Cookies</span>
-          <select id="cookies-select">
-            <option value="none">None</option>
-            <option value="chrome">Chrome</option>
-            <option value="edge">Edge</option>
-            <option value="firefox">Firefox</option>
-            <option value="brave">Brave</option>
-          </select>
-        </label>
-
-        <span id="intake-message" class="intake-message"></span>
-      </div>
-    </section>
-
-    <section class="queue-section">
-      <div class="queue-header">
-        <button class="tab-btn is-active" id="tab-manifest" data-tab="manifest">Manifest</button>
-        <button class="tab-btn" id="tab-history" data-tab="history">History</button>
-        <span class="queue-header-divider"></span>
-        <button class="clear-history-btn" id="clear-history-btn" style="display:none;">Clear history</button>
-      </div>
-      <div id="queue-list" class="queue-list">
-        <div class="empty-state" id="empty-state">
-          <div class="empty-glyph">▢</div>
-          <div class="empty-title">Nothing queued yet</div>
-          <div class="empty-sub">Paste a URL above — single videos and whole playlists both work.</div>
+        <button data-page="history"><i data-icon="history"></i>History</button>
+        <button data-page="settings"><i data-icon="gear"></i>Settings<span id="dot" hidden></span></button>
+      </nav>
+      <button id="engineTag" data-page="settings">
+        <span class="led"></span><span id="ver">Starting engine…</span><i data-icon="right"></i>
+      </button>
+    </aside>
+    <main>
+      <section id="queue">
+        <header>
+          <h1>Downloads</h1>
+          <button class="text" id="openHistory" data-page="history">
+            <i data-icon="history"></i>View history
+          </button>
+        </header>
+        <form id="form" class="card">
+          <label for="link" class="label">Video or playlist link</label>
+          <div class="input">
+            <i data-icon="link"></i
+            ><input
+              id="link"
+              type="url"
+              maxlength="8192"
+              placeholder="Paste a link here"
+              required
+              autocomplete="off"
+              spellcheck="false"
+            /><button id="paste" type="button" class="soft"><i data-icon="paste"></i>Paste</button>
+          </div>
+          <div class="choices">
+            <label class="select"
+              ><i data-icon="video"></i>
+              <select id="format" aria-label="Quality or audio format">
+                <option value="best">Best quality</option>
+                <option value="1080p">Up to 1080p</option>
+                <option value="720p">Up to 720p</option>
+                <option value="480p">Up to 480p</option>
+                <option value="audio">MP3 audio</option></select
+              ><i data-icon="down"></i>
+            </label>
+            <label class="sub"
+              ><input id="subtitles" type="checkbox" /><span>English subtitles</span></label
+            >
+            <button class="primary" id="add" disabled>
+              <i data-icon="download"></i><span>Add to queue</span>
+            </button>
+          </div>
+          <div class="folder">
+            <i data-icon="folder"></i><span id="folder">Loading…</span
+            ><button id="select" class="text accent" type="button">Change</button>
+          </div>
+          <div id="error" role="alert" hidden></div>
+        </form>
+        <div id="banner" hidden role="status"></div>
+        <div class="heading">
+          <h2>Queue <small id="count">0</small></h2>
+          <button id="clearDone" class="text" hidden>Clear completed</button>
         </div>
-      </div>
-      <div id="history-list" class="queue-list" style="display:none;">
-        <div class="empty-state" id="history-empty-state">
-          <div class="empty-glyph">▢</div>
-          <div class="empty-title">No downloads yet</div>
-          <div class="empty-sub">Finished downloads show up here, even after you restart the app.</div>
+        <div id="jobs"></div>
+        <div id="empty" class="empty">
+          <svg class="art" width="154" height="100" viewBox="0 0 154 100" aria-hidden="true">
+            <path
+              d="M16 56h8m-4-4v8m104-33h9m-4.5-4.5v9"
+              stroke="#f79054"
+              stroke-width="1.6"
+              stroke-linecap="round"
+            />
+            <circle cx="35" cy="18" r="2" fill="#6e7693" />
+            <circle cx="136" cy="64" r="2" fill="#6e7693" />
+            <g transform="rotate(-11 74 50)">
+              <rect
+                x="34"
+                y="17"
+                width="77"
+                height="53"
+                rx="10"
+                stroke="#525871"
+                fill="#24283a"
+                stroke-width="1.6"
+              />
+            </g>
+            <g transform="rotate(5 80 52)">
+              <rect
+                x="43"
+                y="26"
+                width="77"
+                height="53"
+                rx="10"
+                fill="#30364f"
+                stroke="#69718f"
+                stroke-width="1.6"
+              />
+              <path d="M72 44q0-4 4-2l14 8q4 2 0 5l-14 8q-4 2-4-2Z" fill="#e1e4fb" />
+            </g>
+            <circle cx="111" cy="74" r="17" fill="#ff8248" stroke="#171a27" stroke-width="4" />
+            <path
+              d="M111 67v13m-6-6 6 6 6-6"
+              fill="none"
+              stroke="#281609"
+              stroke-width="2.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+          <h3>Your queue is empty</h3>
+          <p>Add a link above to start your first download.</p>
         </div>
-      </div>
-    </section>
-  </div>
-
-  <script src="renderer.js"></script>
-</body>
+      </section>
+      <section id="history" hidden>
+        <header>
+          <h1>History</h1>
+          <button id="clearHistory" class="text">Clear history</button>
+        </header>
+        <div class="input">
+          <i data-icon="search"></i
+          ><input type="search" id="search" placeholder="Search downloads" aria-label="Search downloads" />
+        </div>
+        <div id="records"></div>
+        <div id="noRecords" class="empty">
+          <h3>No downloads found</h3>
+          <p>Completed transfers appear here.</p>
+        </div>
+      </section>
+      <section id="settings" hidden>
+        <header><h1>Settings</h1></header>
+        <h2>Updates</h2>
+        <div class="card setting">
+          <div class="row">
+            <div>
+              <h3>yt-dlp <small id="engineVersion"></small></h3>
+              <p id="engineStatus"></p>
+            </div>
+            <button id="checkEngine" class="soft"><i data-icon="refresh"></i>Check</button>
+          </div>
+          <button class="primary" id="updateEngine" hidden>Update yt-dlp</button>
+          <label class="row switch"
+            >Auto-update yt-dlp on startup<input type="checkbox" id="autoEngine"
+          /></label>
+        </div>
+        <div class="card setting">
+          <div class="row">
+            <div>
+              <h3>Fetch <small id="appVersion"></small></h3>
+              <p id="appStatus"></p>
+            </div>
+            <button id="checkApp" class="soft"><i data-icon="refresh"></i>Check</button>
+          </div>
+          <button class="primary" id="installApp" hidden></button>
+          <label class="row switch"
+            ><span id="appLabel">Check for releases on startup</span><input type="checkbox" id="autoApp"
+          /></label>
+        </div>
+        <h2>Downloads</h2>
+        <div class="card setting">
+          <div class="row">
+            <div>
+              <h3>FFmpeg</h3>
+              <p id="toolsStatus"></p>
+            </div>
+            <button id="setup" class="soft" hidden>Install</button>
+          </div>
+          <label class="row switch"
+            >English subtitles by default<input type="checkbox" id="subtitlesDefault"
+          /></label>
+          <label class="row" id="browser"
+            ><span>Use a browser session<br /><small>Only for media you may access and save.</small></span>
+            <select id="cookiesBrowser" aria-label="Browser session">
+              <option value="none">Off</option>
+              <option value="chrome">Chrome</option>
+              <option value="edge">Edge</option>
+              <option value="firefox">Firefox</option>
+              <option value="brave">Brave</option>
+            </select>
+          </label>
+        </div>
+      </section>
+    </main>
+    <div id="toast" hidden role="status"></div>
+    <dialog id="modal">
+      <h3 id="question"></h3>
+      <p id="detail"></p>
+      <form method="dialog">
+        <button class="soft" value="no">Cancel</button
+        ><button class="primary" value="yes" id="confirm">Remove</button>
+      </form>
+    </dialog>
+  </body>
 </html>
