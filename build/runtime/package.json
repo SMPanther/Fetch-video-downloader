@@ -1,0 +1,7 @@
+{
+  "name": "fetch-windows-runtime",
+  "version": "1.0.0",
+  "dependencies": {
+    "@deno/win32-x64": "2.9.10"
+  }
+}

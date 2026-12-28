@@ -10,6 +10,7 @@ Use Node.js 24 with npm. On Linux install Python 3.12, FFmpeg and the usual Elec
 npm ci
 npm test
 npm audit
+npm run predist   # Windows only, installs the pinned Deno package
 npm start
 ```
 
@@ -24,7 +25,7 @@ cd android
 ./gradlew testDebugUnitTest lintDebug assembleDebug assembleRelease
 ```
 
-On Windows run `gradlew.bat` instead. Debug builds are in `app/build/outputs/apk/debug/`. The release task produces an unsigned APK. Use Android SDK apksigner with your own keystore for private builds. Only the maintainer's original signing identity can update installed official builds. Keep all credentials outside version control.
+On Windows run `gradlew.bat` instead. Debug builds are in `app/build/outputs/apk/debug/`. The release task produces unsigned universal, ARM64, ARMv7 and x86-64 APKs. Use Android SDK apksigner with your own keystore for private builds. Only the maintainer's original signing identity can update installed official builds. Keep all credentials outside version control.
 
 ## Sending changes
 

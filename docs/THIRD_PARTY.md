@@ -5,6 +5,7 @@ Fetch retains its original MIT license. The following upstream projects supply t
 | Component | Where used | Upstream code and notices |
 | --- | --- | --- |
 | yt-dlp 2026.12.12 | Windows executable and portable Python script for Android and Linux | [Release assets](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12) · [Source and licensing notes](https://github.com/yt-dlp/yt-dlp/tree/2026.12.12#license) |
+| Deno 2.9.10 | Bundled Windows JavaScript runtime | [Source and MIT license](https://github.com/denoland/deno/tree/v2.9.10) |
 | Electron | Desktop application runtime | [Electron](https://github.com/electron/electron/tree/v45.8.2) and accompanying Chromium notices in the distribution |
 | electron-builder and electron-updater | Windows installation and updates | [Source](https://github.com/electron-userland/electron-builder) |
 | youtubedl-android 0.18.1 | Android bridge, Python, QuickJS and FFmpeg packages | [Project](https://github.com/yausername/youtubedl-android) · [Native build sources](https://github.com/yausername/youtubedl-android/tree/master) |

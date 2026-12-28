@@ -11,10 +11,29 @@ const tools = require('./lib/tools');
 
 const smoke = !app.isPackaged && process.argv.includes('--smoke-test');
 if (smoke) app.setPath('userData', fs.mkdtempSync(path.join(app.getPath('temp'), 'fetch-test-')));
+const desktop = require('./lib/desktop');
+desktop.register();
+let runtime = app.isPackaged
+  ? path.join(process.resourcesPath, 'runtime', 'deno.exe')
+  : path.join(__dirname, 'build/runtime/node_modules/@deno/win32-x64/deno.exe');
 const data = app.getPath('userData');
+if (fs.existsSync(path.join(data, 'tools', 'deno.exe'))) runtime = path.join(data, 'tools', 'deno.exe');
+const tasks = path.join(data, 'transfers');
+const effective = () => ({ ...settings, runtime: fs.existsSync(runtime) ? runtime : undefined });
+function cleanup(days = 7) {
+  if (!fs.existsSync(tasks)) return;
+  for (const f of fs.readdirSync(tasks, { withFileTypes: true })) {
+    if (!f.isDirectory() || !/^task-[a-zA-Z0-9-]+$/.test(f.name)) continue;
+    const p = path.join(tasks, f.name);
+    if ([...jobs.values()].some((j) => j.work === p)) continue;
+    if (fs.statSync(p).mtimeMs < Date.now() - days * 86400000)
+      fs.rm(p, { recursive: true, force: true }, () => {});
+  }
+}
 const home = path.join(__dirname, 'renderer', 'index.html');
 const jobs = new Map();
 const children = new Set();
+let trayPref = false;
 let win,
   resolving = false,
   closing = false;
@@ -54,11 +73,14 @@ let history = Array.isArray(previous)
       .map((x) => ({ ...x, id: String(x.id) }))
   : [];
 function view() {
-  return history.map(({ id, title, format, timestamp, filepath }) => ({
+  return history.map(({ id, title, format, timestamp, filepath, key, image, sha256 }) => ({
     id,
     title,
     format,
     timestamp,
+    key,
+    image,
+    sha256,
     name: path.basename(filepath),
   }));
 }
@@ -129,11 +151,17 @@ function execute(args, job, onLine) {
     child.on('error', () => {
       error = 'Engine unavailable';
     });
-    child.once('close', (code) => {
+    child.once('close', async (code) => {
       clearTimeout(timer);
       children.delete(child);
       if (job) job.child = null;
       if (terminated) reject(Error('Playlist too large or timed out. Try a smaller playlist.'));
+      else if (
+        (code === null || code > 127) &&
+        !job?.stopped &&
+        (await engine.recoverCrash().catch(() => false))
+      )
+        reject(Error('Engine crashed. Previous version restored.'));
       else if (code || code === null) reject(Error(core.failure(error)));
       else resolve();
     });
@@ -145,7 +173,7 @@ async function resolveLink({ url }) {
   try {
     url = core.mediaUrl(url);
     const args = [
-      ...core.options(settings),
+      ...core.options(effective()),
       '--flat-playlist',
       '--playlist-end',
       '501',
@@ -168,15 +196,24 @@ function clean(job) {
   jobs.delete(job.id);
   fs.rm(job.work, { recursive: true, force: true, maxRetries: 3 }, () => {});
 }
-async function publish(work, selected, dest) {
+async function publish(work, selected, dest, item) {
   // Only export regular files created inside this request's private staging directory.
   if (!selected || path.dirname(path.resolve(selected)) !== work || !fs.lstatSync(selected).isFile())
     throw Error('Missing media output.');
+  if (item.group && item.playlist) {
+    const group = desktop.safe(item.playlist);
+    if (group) {
+      const dir = path.join(dest, group);
+      fs.mkdirSync(dir, { recursive: true });
+      if (fs.lstatSync(dir).isSymbolicLink()) throw Error('Invalid group folder.');
+      dest = dir;
+    }
+  }
   const outputs = [
     selected,
     ...fs
       .readdirSync(work)
-      .filter((n) => /\.(srt|vtt|ass|ttml)$/i.test(n))
+      .filter((n) => /\.(srt|vtt|ass|ttml|jpg|png|webp)$/i.test(n))
       .map((n) => path.join(work, n)),
   ];
   const written = [];
@@ -185,7 +222,10 @@ async function publish(work, selected, dest) {
       if (!fs.lstatSync(file).isFile()) continue;
       const { name, ext } = path.parse(file);
       for (let n = 0; ; n++) {
-        const target = path.join(dest, name + (n ? ' (' + n + ')' : '') + ext);
+        const prefix =
+          item.number && item.playlist ? String(parseInt(item.position) || 1).padStart(3, '0') + ' - ' : '';
+        const base = desktop.safe(item.filename) || name;
+        const target = path.join(dest, prefix + base + (n ? ' (' + n + ')' : '') + ext);
         try {
           await fs.promises.copyFile(file, target, fs.constants.COPYFILE_EXCL);
           written.push(target);
@@ -207,9 +247,8 @@ async function download(item) {
   const { id } = item;
   if (
     !/^[0-9a-f-]{36}$/.test(id) ||
-    engine.state.busy ||
     jobs.get(id)?.running ||
-    [...jobs.values()].filter((j) => j.running).length >= 3
+    [...jobs.values()].filter((j) => j.running).length >= 6
   )
     throw Error('Transfer unavailable. Retry shortly.');
   let job = jobs.get(id);
@@ -217,16 +256,25 @@ async function download(item) {
     core.mediaUrl(item.url);
     const root = path.join(data, 'transfers');
     fs.mkdirSync(root, { recursive: true });
-    job = { id, work: fs.mkdtempSync(path.join(root, 'task-')), item, folder };
+    const work = path.join(root, 'task-' + id);
+    fs.mkdirSync(work, { recursive: true });
+    if (fs.lstatSync(work).isSymbolicLink()) throw Error('Invalid transfer folder.');
+    job = { id, work, item, folder };
     jobs.set(id, job);
   }
+  job.item = item;
   job.stopped = false;
   job.running = true;
   try {
+    const required = Number(item.bytes);
+    const free = desktop.space(job.work),
+      destFree = desktop.space(job.folder);
+    if (required > 0 && ((free && free < required * 1.2) || (destFree && destFree < required)))
+      throw Error('Insufficient storage.');
     const ffmpeg = await converter.ensure();
     if (job.stopped) return { stopped: true };
     let selected;
-    await execute(core.downloadArgs(job.item, settings, ffmpeg, job.work), job, (line) => {
+    await execute(core.downloadArgs(job.item, effective(), ffmpeg, job.work), job, (line) => {
       const values = core.progress(line);
       if (values) emit('progress', { id, ...values });
       if (line.startsWith('FETCH_FILE:')) {
@@ -236,10 +284,20 @@ async function download(item) {
       }
     });
     if (job.stopped) return { stopped: true };
-    const { filepath, warning } = await publish(job.work, selected, job.folder);
+    const { filepath, warning } = await publish(job.work, selected, job.folder, job.item);
+    if (item.private) {
+      clean(job);
+      return { saved: true, warning };
+    }
+    const sha256 = item.verify ? await desktop.digest(filepath).catch(() => null) : null;
     const entry = {
       id,
       filepath,
+      sha256,
+      key: String(item.key || '').slice(0, 200),
+      image: /^https:\/\/i\.ytimg\.com\/vi/.test(item.image)
+        ? String(item.image).split('?')[0].slice(0, 1500)
+        : '',
       title: String(job.item.title).slice(0, 250),
       format: job.item.format,
       timestamp: Date.now(),
@@ -314,6 +372,26 @@ async function installApp() {
   }
 }
 const requests = {
+  ...desktop.controls({ window: () => win, find, folder: () => folder, converter, emit, busy }),
+  trayPref: ({ value }) => {
+    trayPref = value === true;
+  },
+  historyTrim: ({ days }) =>
+    record(history.filter((i) => !(+days > 0) || i.timestamp > Date.now() - days * 86400000)),
+  clean: () => cleanup(1),
+  rollback: () => engine.rollback(),
+  toolsCheck: ({ install }) => converter.inspect(install === true),
+  health: async ({ repair }) => {
+    if (repair === true && process.platform === 'win32') runtime = await tools.repairRuntime(data, runtime);
+    let js = 'Deno unavailable';
+    if (fs.existsSync(runtime))
+      js = await new Promise((r) =>
+        execFile(runtime, ['--version'], { windowsHide: true, timeout: 10000 }, (e, v) =>
+          r(e ? 'Deno unavailable' : v.split('\n')[0]),
+        ),
+      );
+    return { runtime: js, free: desktop.space(folder) };
+  },
   init: () => ({
     settings,
     folder,
@@ -353,6 +431,8 @@ const requests = {
   discard: ({ id }) => {
     const job = jobs.get(id);
     if (job && !job.running) clean(job);
+    else if (!job && /^[0-9a-f-]{36}$/.test(id))
+      fs.rm(path.join(tasks, 'task-' + id), { recursive: true, force: true }, () => {});
   },
   history: view,
   open: ({ id }) => {
@@ -379,7 +459,7 @@ const requests = {
     }
     return view();
   },
-  checkEngine: ({ install }) => engine.check(install === true),
+  checkEngine: ({ install, channel, force }) => engine.check(install === true, channel, force === true),
   checkApp: ({ auto }) => checkApp(auto === true),
   installApp,
   setup: async () => {
@@ -388,6 +468,8 @@ const requests = {
 };
 async function start() {
   fs.mkdirSync(data, { recursive: true });
+  desktop.setup();
+  cleanup();
   const ses = session.defaultSession;
   ses.setPermissionRequestHandler((_wc, _p, reply) => reply(false));
   ses.setPermissionCheckHandler(() => false);
@@ -411,12 +493,15 @@ async function start() {
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.on('minimize', () => {
+    if (trayPref) requests.minimize();
+  });
   win.on('close', (e) => {
     if (closing) return;
     if (
-      (jobs.size || busy()) &&
+      busy() &&
       dialog.showMessageBoxSync(win, {
-        message: 'Quit and discard unfinished transfers?',
+        message: 'Pause active transfers and quit?',
         buttons: ['Stay', 'Quit'],
         cancelId: 0,
         defaultId: 0,
@@ -426,7 +511,7 @@ async function start() {
       return;
     }
     for (const proc of children) kill(proc);
-    for (const job of jobs.values()) clean(job);
+    for (const job of jobs.values()) if (job.item.private) clean(job);
   });
   ipcMain.handle('request', async (event, op, payload) => {
     if (

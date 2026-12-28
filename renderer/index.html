@@ -4,12 +4,15 @@
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https://i.ytimg.com; media-src fetch-media:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
     />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Fetch</title>
     <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="extra.css" />
+    <script src="model.js" defer></script>
     <script src="renderer.js" defer></script>
+    <script src="extra.js" defer></script>
   </head>
   <body>
     <aside>
@@ -19,7 +22,8 @@
           <i data-icon="tray"></i>Downloads<span id="badge" hidden></span>
         </button>
         <button data-page="history"><i data-icon="history"></i>History</button>
-        <button data-page="settings"><i data-icon="gear"></i>Settings<span id="dot" hidden></span></button>
+        <button data-page="tools"><i data-icon="tools"></i>Tools</button
+        ><button data-page="settings"><i data-icon="gear"></i>Settings<span id="dot" hidden></span></button>
       </nav>
       <button id="engineTag" data-page="settings">
         <span class="led"></span><span id="ver">Starting engine…</span><i data-icon="right"></i>
@@ -34,35 +38,37 @@
           </button>
         </header>
         <form id="form" class="card">
-          <label for="link" class="label">Video or playlist link</label>
+          <label for="link" class="label">Video or playlist links</label>
           <div class="input">
             <i data-icon="link"></i
-            ><input
+            ><textarea
               id="link"
-              type="url"
-              maxlength="8192"
-              placeholder="Paste a link here"
+              placeholder="Paste one or more links"
+              rows="1"
+              maxlength="64000"
               required
               autocomplete="off"
               spellcheck="false"
-            /><button id="paste" type="button" class="soft"><i data-icon="paste"></i>Paste</button>
+            ></textarea
+            ><button id="paste" type="button" class="soft"><i data-icon="paste"></i>Paste</button>
           </div>
           <div class="choices">
             <label class="select"
               ><i data-icon="video"></i>
               <select id="format" aria-label="Quality or audio format">
                 <option value="best">Best quality</option>
+                <option value="4320p">8K · 4320p</option>
+                <option value="2160p">4K · 2160p</option>
+                <option value="1440p">Up to 1440p</option>
                 <option value="1080p">Up to 1080p</option>
                 <option value="720p">Up to 720p</option>
                 <option value="480p">Up to 480p</option>
-                <option value="audio">MP3 audio</option></select
+                <option value="audio">Audio only</option></select
               ><i data-icon="down"></i>
             </label>
-            <label class="sub"
-              ><input id="subtitles" type="checkbox" /><span>English subtitles</span></label
-            >
+            <label class="sub"><input id="subtitles" type="checkbox" /><span>Subtitles</span></label>
             <button class="primary" id="add" disabled>
-              <i data-icon="download"></i><span>Add to queue</span>
+              <i data-icon="download"></i><span>Review links</span>
             </button>
           </div>
           <div class="folder">
@@ -75,6 +81,19 @@
         <div class="heading">
           <h2>Queue <small id="count">0</small></h2>
           <button id="clearDone" class="text" hidden>Clear completed</button>
+        </div>
+        <div id="board" hidden>
+          <div class="line wrap">
+            <div id="totals"></div>
+            <canvas id="graph" width="150" height="34" aria-label="Download speed graph"></canvas>
+          </div>
+          <div class="line wrap" id="filters"></div>
+          <div class="line wrap">
+            <button class="text" id="pauseAll">Pause all</button
+            ><button class="text" id="resumeAll">Resume all</button
+            ><button class="text" id="retryAll">Retry failed</button
+            ><button id="schedule" class="text">Schedule</button>
+          </div>
         </div>
         <div id="jobs"></div>
         <div id="empty" class="empty">
@@ -141,6 +160,47 @@
           <p>Completed transfers appear here.</p>
         </div>
       </section>
+      <section id="tools" hidden>
+        <header><h1>Media tools</h1></header>
+        <div class="card">
+          <h3>Work with local files</h3>
+          <p>
+            Choose a tool, then select files from your device. Exports go to your download folder. Originals
+            stay untouched.
+          </p>
+          <div id="mediaTools" class="grids"></div>
+          <div id="toolOptions" class="grids">
+            <label id="targetFormat"
+              >Export format<select id="mediaExt">
+                <option>mp4</option>
+                <option>webm</option>
+                <option>mkv</option>
+              </select></label
+            >
+            <label id="targetSize"
+              >Target size in MB<input id="mb" type="number" min="1" value="20"
+            /></label>
+            <label id="startTime">Start<input id="mediaStart" placeholder="00:00" /></label>
+            <label id="endTime">End<input id="mediaEnd" placeholder="01:30" /></label>
+          </div>
+          <p id="toolNote"></p>
+          <button id="runTool" class="primary">Select file</button>
+          <pre id="result" role="status"></pre>
+        </div>
+        <h2>Engine health</h2>
+        <div class="card">
+          <div id="health"></div>
+          <div class="line wrap">
+            <button id="doctor" class="soft">Check all</button
+            ><button id="repair" class="soft">Repair components</button>
+          </div>
+          <details>
+            <summary>Recent diagnostics</summary>
+            <pre id="logs"></pre>
+            <button id="report" class="text">Report an issue ↗</button>
+          </details>
+        </div>
+      </section>
       <section id="settings" hidden>
         <header><h1>Settings</h1></header>
         <h2>Updates</h2>
@@ -153,6 +213,15 @@
             <button id="checkEngine" class="soft"><i data-icon="refresh"></i>Check</button>
           </div>
           <button class="primary" id="updateEngine" hidden>Update yt-dlp</button>
+          <div id="channels" class="row">
+            <label for="channel">Update channel</label
+            ><select id="channel">
+              <option value="auto">Automatic</option>
+              <option value="stable">Stable</option>
+              <option value="nightly">Nightly</option>
+            </select>
+          </div>
+          <button id="rollback" class="text">Restore previous engine</button>
           <label class="row switch"
             >Auto-update yt-dlp on startup<input type="checkbox" id="autoEngine"
           /></label>
@@ -179,6 +248,7 @@
             </div>
             <button id="setup" class="soft" hidden>Install</button>
           </div>
+          <button class="text" id="toolCheck">Check FFmpeg</button>
           <label class="row switch"
             >English subtitles by default<input type="checkbox" id="subtitlesDefault"
           /></label>
@@ -193,7 +263,24 @@
             </select>
           </label>
         </div>
+        <div id="preferences"></div>
+        <div class="card setting">
+          <div class="line wrap">
+            <button id="exportConfig" class="text">Export settings</button
+            ><button id="importConfig" class="text">Import settings</button>
+            <button id="clean" class="text">Clean old temporary files</button>
+          </div>
+          <details>
+            <summary>What’s new in 2.0</summary>
+            <p>
+              Retry the same link after verified engine updates. Review playlists and clips, resume saved
+              queues and edit local media. Use Tools to check your setup.
+            </p>
+            <button id="notes" class="text">Full release notes ↗</button>
+          </details>
+        </div>
       </section>
+      <button id="float" hidden class="soft"></button>
     </main>
     <div id="toast" hidden role="status"></div>
     <dialog id="modal">
@@ -203,6 +290,86 @@
         <button class="soft" value="no">Cancel</button
         ><button class="primary" value="yes" id="confirm">Remove</button>
       </form>
+    </dialog>
+    <dialog id="preview">
+      <div class="line">
+        <h2>Review downloads</h2>
+        <button id="cancelPreview" aria-label="Close"><i data-icon="close"></i></button>
+      </div>
+      <div id="summary"></div>
+      <div id="multi" hidden>
+        <div class="line wrap">
+          <input id="range" placeholder="1, 3-8" aria-label="Item numbers" /><button
+            class="soft"
+            id="chooseRange"
+          >
+            Select range</button
+          ><button id="all" class="text">All</button><button id="none" class="text">None</button>
+        </div>
+        <div id="list"></div>
+      </div>
+      <div class="grids">
+        <label>Quality<select id="quality"></select></label>
+        <label>Output<select id="container"></select></label>
+        <label
+          >Video codec<select id="codec">
+            <option value="auto">Automatic</option>
+            <option value="h264">H.264</option>
+            <option value="h265">H.265</option>
+            <option value="vp9">VP9</option>
+            <option value="av1">AV1</option>
+          </select></label
+        >
+        <label>Audio language<select id="language"></select></label>
+        <label>Subtitles<select id="subLang"></select></label>
+        <label
+          >Save thumbnail<select id="thumbnail">
+            <option value="">Off</option>
+            <option>jpg</option>
+            <option>png</option>
+          </select></label
+        >
+        <label id="embedRow" class="sub"><input type="checkbox" id="embed" />Embed subtitles</label>
+        <label id="nameRow"
+          >Save as<input id="fileName" placeholder="Original title" maxlength="70"
+        /></label>
+      </div>
+      <div id="clip">
+        <details>
+          <summary>Clip or chapter</summary>
+          <div id="chapters"></div>
+          <div class="grids">
+            <label>Start<input placeholder="00:00" id="clipStart" /></label
+            ><label>End<input id="clipEnd" placeholder="End of video" /></label>
+          </div>
+        </details>
+      </div>
+      <p id="duplicate"></p>
+      <div id="previewError" role="alert"></div>
+      <div class="line wrap sticky">
+        <span id="estimate"></span
+        ><button class="primary" id="accept"><i data-icon="download"></i>Add to queue</button>
+      </div>
+    </dialog>
+    <dialog id="player">
+      <button id="closePlayer" class="text">Close player</button><video id="video" controls></video>
+    </dialog>
+    <dialog id="config">
+      <h2 id="configTitle"></h2>
+      <textarea id="prefsText" rows="9" aria-label="Settings text"></textarea>
+      <div class="line">
+        <button id="configClose" class="soft">Close</button
+        ><button class="primary" id="applyPrefs">Apply</button>
+      </div>
+    </dialog>
+    <dialog id="plan">
+      <h3>Start queued downloads at</h3>
+      <input type="datetime-local" id="date" />
+      <p>Keep Fetch running until the scheduled time.</p>
+      <div class="line">
+        <button id="unschedule" class="text">Start now</button
+        ><button class="soft" id="later">Schedule</button>
+      </div>
     </dialog>
   </body>
 </html>

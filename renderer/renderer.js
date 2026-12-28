@@ -1,6 +1,9 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
 const paths = {
+  tools: 'M3 7h6m5 0h7M12 4a3 3 0 1 0 .1 0M3 17h10m5 0h3m-5-3a3 3 0 1 0 .1 0',
+  up: 'm5 15 7-7 7 7',
+  check: 'm4 12 5 5L20 6',
   tray: 'M12 3v11m-4-4 4 4 4-4M4 13l-2 4v3h20v-3l-2-4M2 17h6l1 1h6l1-1h6',
   history: 'M3 11a9 9 0 1 1 2 7M3 4v7h6m3-4v5l3 2',
   gear: 'M10 2h4l.5 2.3 2.3 1.3 2.2-.7 2 3.5-1.7 1.7v3.8l1.7 1.7-2 3.5-2.2-.7-2.3 1.3L14 22h-4l-.5-2.3-2.3-1.3-2.2.7-2-3.5 1.7-1.7v-3.8L3 8.4l2-3.5 2.2.7 2.3-1.3ZM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0',
@@ -83,6 +86,11 @@ function navigate(name) {
 }
 document.querySelectorAll('[data-page]').forEach((b) => listen(b, () => navigate(b.dataset.page)));
 window.goBack = () => {
+  const open = document.querySelector('dialog[open]');
+  if (open) {
+    open.close('no');
+    return true;
+  }
   if ($('modal').open) {
     $('modal').close('no');
     return true;
@@ -104,6 +112,14 @@ function confirmAction(question, detail, verb) {
 }
 function eventFromHost(type, value) {
   if (!state) return;
+  if (type === 'control') {
+    remote(value);
+    return;
+  }
+  if (type === 'shared') {
+    getShared();
+    return;
+  }
   if (type === 'progress') {
     const job = jobs.find((j) => j.id === value.id);
     if (job && job.status === 'active') {
@@ -115,6 +131,7 @@ function eventFromHost(type, value) {
   if (['app', 'engine', 'tools'].includes(type)) {
     state[type] = value;
     renderStatus();
+    healthView();
     if (type === 'engine' && !value.busy) {
       autoCheck();
       pump();
@@ -130,6 +147,7 @@ function renderStatus() {
   $('engineVersion').textContent = engine.version;
   $('engineStatus').textContent = engine.status;
   $('checkEngine').disabled = !!engine.busy;
+  $('setup').textContent = tools.ready ? 'Update' : 'Install';
   $('updateEngine').hidden = !engine.available || !!engine.busy;
   $('appVersion').textContent = 'v' + app.version;
   $('appStatus').textContent = app.status;
@@ -140,9 +158,9 @@ function renderStatus() {
   $('installApp').hidden = !app.action || !!app.busy;
   $('installApp').textContent = app.action || '';
   $('toolsStatus').textContent = tools.status;
-  $('setup').hidden = !state.windows || !!tools.ready || !!tools.busy;
-  $('add').disabled = resolving || !!engine.busy || !engine.version;
-  $('add').lastElementChild.textContent = resolving ? 'Reading…' : 'Add to queue';
+  $('setup').hidden = !state.windows || (tools.ready && !tools.available) || !!tools.busy;
+  $('add').disabled = resolving || !engine.version;
+  $('add').lastElementChild.textContent = resolving ? 'Reading…' : 'Review links';
   const message = tools.busy
     ? tools.status
     : !engine.version || /failed/i.test(engine.status)
@@ -156,8 +174,8 @@ function renderStatus() {
 async function autoCheck() {
   if (autoStarted || state.engine.busy) return;
   autoStarted = true;
-  if (state.settings.autoEngine)
-    await call('checkEngine', { install: true }).catch((e) => toast(e.message));
+  if (state.settings.autoEngine) await updateOnce(selectedChannel()).catch((e) => log(e.message));
+  if (prefs.autoTools && (!mobile || !state.settings.autoApp)) call('toolsCheck').catch(() => {});
   if (state.settings.autoApp) await call('checkApp', { auto: true }).catch((e) => toast(e.message));
 }
 function element(name, cls, text) {
@@ -180,7 +198,7 @@ function details(job) {
     media = element('div', 'media'),
     copy = element('div', 'copy'),
     actions = element('div', 'icons');
-  media.append(icon(job.format === 'audio' ? 'music' : 'video'));
+  if (!thumbnail(media, job.image)) media.append(icon(job.format === 'audio' ? 'music' : 'video'));
   const title = element('h3', '', job.title),
     sub = element('p');
   title.title = job.title;
@@ -188,7 +206,7 @@ function details(job) {
   row.append(media, copy, actions);
   return { row, actions, sub, copy };
 }
-const quality = (f) => (f === 'best' ? 'Best' : f === 'audio' ? 'MP3' : f);
+const quality = (f) => (f === 'best' ? 'Best' : f === 'audio' ? 'Audio' : f);
 function renderHistory() {
   const query = $('search').value.toLowerCase();
   const list = state.history.filter((x) => String(x.title).toLowerCase().includes(query));
@@ -200,9 +218,11 @@ function renderHistory() {
       sub.textContent = [quality(item.format), new Date(item.timestamp).toLocaleDateString()].join(' · ');
       const id = item.id;
       actions.append(
-        control(mobile ? 'Open file' : 'Show in folder', mobile ? 'play' : 'folder', () =>
-          call('open', { id }),
-        ),
+        control('Play', 'play', () => play(id)),
+        control('Verify file', 'check', async () => {
+          await confirmAction('File integrity', await call('verify', { id }), 'Done');
+        }),
+        control(mobile ? 'Open file' : 'Show in folder', 'folder', () => call('open', { id })),
         control('Delete file', 'trash', async () => {
           if (
             mobile &&
@@ -245,17 +265,21 @@ function updateProgress(job) {
   const { bar, sub } = job.ui;
   if (pct) bar.value = pct;
   else bar.removeAttribute('value');
-  sub.textContent = [
-    quality(job.format),
-    pct ? pct.toFixed(1) + '%' : 'Preparing…',
-    p.total,
-    p.speed,
-    p.eta ? 'ETA ' + p.eta : '',
-  ]
-    .filter(Boolean)
-    .join(' · ');
+  sub.textContent =
+    job.message ||
+    [
+      quality(job.format),
+      pct ? pct.toFixed(1) + '%' : 'Preparing…',
+      p.total,
+      p.speed,
+      p.eta ? 'ETA ' + p.eta : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
 }
 function renderQueue() {
+  persistQueue();
+  dashboard();
   $('count').textContent = jobs.length;
   $('empty').hidden = !!jobs.length;
   $('clearDone').hidden = !jobs.some((j) => j.status === 'done');
@@ -263,7 +287,7 @@ function renderQueue() {
   $('badge').hidden = !pending;
   $('badge').textContent = pending;
   $('jobs').replaceChildren(
-    ...jobs.map((job) => {
+    ...jobs.filter(visible).map((job) => {
       const { row, actions, sub, copy } = details(job);
       const { id, status } = job;
       sub.textContent =
@@ -273,7 +297,8 @@ function renderQueue() {
           status
         ];
       if (status === 'error') sub.className = 'bad';
-      if (status === 'done') {
+      reorder(job, row, actions);
+      if (status === 'done' && !job.private) {
         sub.className = 'good';
         actions.append(
           control(mobile ? 'Open file' : 'Show in folder', mobile ? 'play' : 'folder', () =>
@@ -297,6 +322,7 @@ function renderQueue() {
             status === 'paused' ? 'play' : 'refresh',
             () => {
               job.status = 'queued';
+              job.discard = false;
               pump();
             },
           ),
@@ -318,6 +344,7 @@ async function stop(job, discard) {
     job.discard = discard;
     renderQueue();
     await call('stop', { id: job.id });
+    if (mobile && !discard) await call('paused');
   } else {
     remove(job);
     renderQueue();
@@ -331,10 +358,38 @@ listen($('clearDone'), () => {
 async function transfer(job) {
   const { id, title, url, format, subtitles } = job;
   job.status = 'active';
+  job.message = '';
+  job.discard = false;
+  job.progress = null;
+  const { ui, progress, chapters, audio, subs, sizes, ...spec } = job;
   try {
-    const result = await call('download', { id, title, url, format, subtitles });
+    if (mobile) await call('dismiss');
+    const result = await withRecovery(
+      url,
+      (fallback) => {
+        job.message = '';
+        return call('download', {
+          ...spec,
+          speed: prefs.speed,
+          verify: prefs.verify,
+          ...(fallback
+            ? {
+                codec: 'auto',
+                language: '',
+                format: format === 'audio' ? 'audio' : 'best',
+                container: 'auto',
+              }
+            : {}),
+        });
+      },
+      job,
+    );
     if (result?.saved) {
       job.status = 'done';
+      job.message = '';
+      lastWorked(url);
+      if (prefs.notify) call('notify', { sound: prefs.sound }).catch(() => {});
+      if (!job.private) persistQueue();
       if (result.warning) toast(result.warning);
       state.history = await call('history');
       if (page === 'history') renderHistory();
@@ -347,15 +402,26 @@ async function transfer(job) {
     else {
       job.status = 'error';
       job.error = error.message;
+      log(error.message);
     }
   } finally {
     pump();
+    if (prefs.shutdown && jobs.length && jobs.every((j) => j.status === 'done')) {
+      prefs.shutdown = false;
+      call('shutdown').catch(() => {});
+    }
   }
 }
 function pump() {
-  if (!state.engine.busy) {
-    const slots = (mobile ? 1 : 3) - jobs.filter((j) => ['active', 'stopping'].includes(j.status)).length;
-    for (const job of jobs.filter((j) => j.status === 'queued').slice(0, Math.max(0, slots))) transfer(job);
+  if (!state || !started) return;
+  if (!state.engine.busy && !policyBlock() && !updating && !reviewing) {
+    const slots =
+      Math.min(mobile ? 3 : 6, mobile && prefs.battery ? 1 : prefs.limit) -
+      jobs.filter((j) => ['active', 'stopping'].includes(j.status)).length;
+    const ready = jobs
+      .filter((j) => j.status === 'queued')
+      .sort((a, b) => (b.priority || 0) - (a.priority || 0));
+    for (const job of ready.slice(0, Math.max(0, slots))) transfer(job);
   }
   renderQueue();
 }
@@ -364,33 +430,37 @@ listen(
   async (e) => {
     e.preventDefault();
     if (resolving || $('add').disabled) return;
-    const url = $('link').value.trim(),
-      format = $('format').value,
-      subtitles = $('subtitles').checked;
+    const urls = Array.from(new Set($('link').value.match(/https?:\/\/[^\s<>"']+/gi) || []));
+    if (!urls.length || urls.length > 100) {
+      toast('Paste 1 to 100 web links.');
+      return;
+    }
     resolving = true;
     $('error').hidden = true;
     renderStatus();
+    const items = [],
+      failed = [];
     try {
-      const items = await call('resolve', { url });
-      if (
-        items.length > 1 &&
-        !(await confirmAction(
-          'Add ' + items.length + ' videos?',
-          'Each playlist item will download separately.',
-          'Add all',
-        ))
-      )
-        return;
-      for (const entry of items)
-        jobs.push({ ...entry, format, subtitles, id: crypto.randomUUID(), status: 'queued' });
-      if ($('link').value.trim() === url) $('link').value = '';
-      pump();
-    } catch (error) {
-      $('error').textContent = error.message;
-      $('error').hidden = false;
+      for (const url of urls) {
+        try {
+          const entries = await withRecovery(url, () => call('resolve', { url }));
+          items.push(...entries);
+          lastWorked(url);
+        } catch (err) {
+          failed.push(url);
+          $('error').textContent = err.message;
+          $('error').hidden = false;
+          log(err.message);
+        }
+      }
+      if (items.length && (await preview(items))) {
+        $('link').value = failed.join('\n');
+        if (failed.length) toast(failed.length + ' failed links kept for retry.');
+      }
     } finally {
       resolving = false;
       renderStatus();
+      pump();
     }
   },
   'submit',
@@ -402,14 +472,22 @@ listen($('paste'), async () => {
 listen($('select'), async () => {
   $('folder').textContent = await call('select');
 });
-listen($('checkEngine'), () => call('checkEngine'));
-listen($('updateEngine'), () => call('checkEngine', { install: true }));
+listen($('checkEngine'), () => call('checkEngine', { channel: selectedChannel() }));
+listen($('updateEngine'), () => updateOnce(selectedChannel(), true));
 listen($('checkApp'), () => call('checkApp'));
-listen($('installApp'), () => call('installApp'));
-listen($('setup'), () => call('setup'));
+listen($('installApp'), async () => {
+  $('installApp').disabled = true;
+  toast(mobile ? 'Downloading and verifying APK…' : 'Preparing update…');
+  try {
+    await call('installApp');
+  } finally {
+    $('installApp').disabled = false;
+  }
+});
+listen($('setup'), () => call('toolsCheck', { install: true }));
 async function init() {
   state = await call('init');
-  $('select').hidden = $('browser').hidden = mobile;
+  $('browser').hidden = mobile;
   $('folder').textContent = state.folder;
   $('subtitles').checked = state.settings.subtitlesDefault;
   for (const [key, val] of Object.entries(state.settings)) {
@@ -425,13 +503,17 @@ async function init() {
       'change',
     );
   }
+  await boot();
   renderStatus();
   renderQueue();
   renderHistory();
   document.body.dataset.ready = 'true';
-  autoCheck();
+  await autoCheck();
+  pump();
 }
-init().catch((error) => {
-  $('error').textContent = error.message;
-  $('error').hidden = false;
-});
+window.addEventListener('DOMContentLoaded', () =>
+  init().catch((error) => {
+    $('error').textContent = error.message;
+    $('error').hidden = false;
+  }),
+);

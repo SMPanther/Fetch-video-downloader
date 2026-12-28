@@ -11,3 +11,5 @@ Use the latest stable release and check the SHA-256 digest against the release c
 Only enable browser session access for sites and material you trust. This passes the browser choice to yt-dlp. Disable it when finished. Use the app only with links you trust. Local network destinations can be reached from the downloader.
 
 The release workflow uses a local signing key. Keep the key, its password and any backups out of Git and issue reports. The CI workflow runs without signing material.
+
+Non-private pending jobs include full links in on-device storage so they can be restored. Use private mode before adding sensitive links. The biometric gate on Android is a screen lock. It does not encrypt media, links or history. Exported files remain accessible through their destination folder.

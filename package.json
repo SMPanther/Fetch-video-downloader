@@ -1,13 +1,14 @@
 {
   "name": "video-download-manager",
-  "version": "1.2.0",
+  "version": "2.0.0",
   "description": "Fetch video download manager for Windows, Linux and Android",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "test": "node --test tests/*.test.js",
     "dist": "electron-builder --win nsis --x64 --publish never",
-    "dist:linux": "electron-builder --linux --publish never"
+    "dist:linux": "electron-builder --linux --publish never",
+    "predist": "npm ci --prefix build/runtime --ignore-scripts --no-audit"
   },
   "author": "Umer",
   "license": "MIT",
@@ -43,6 +44,10 @@
         {
           "from": "bin/win",
           "to": "bin/win"
+        },
+        {
+          "from": "build/runtime/node_modules/@deno/win32-x64/deno.exe",
+          "to": "runtime/deno.exe"
         }
       ],
       "artifactName": "Fetch.Setup.${version}.${ext}"
